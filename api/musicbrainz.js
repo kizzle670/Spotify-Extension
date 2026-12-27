@@ -94,14 +94,16 @@ module.exports=async(req,res)=>{
  const name=typeof req.query.artist==="string"?req.query.artist.trim():"";
  if(!name||name.length>120)return res.status(400).json({error:"A valid artist name is required.",tags:[]});
  try{
+  let musicBrainzIssue="";
   try{
    const result=await getMusicBrainzTags(name);
    if(result.tags.length)return res.status(200).json(result);
+   musicBrainzIssue="MusicBrainz returned no tags.";
   }catch(error){
-   // If MusicBrainz is unavailable or rate-limited, fall back to the existing Deezer lookup.
+   musicBrainzIssue=error.message||"MusicBrainz request failed.";
   }
   const fallback=await getDeezerTags(name);
-  return res.status(200).json(fallback);
+  return res.status(200).json({...fallback,diagnostic:musicBrainzIssue});
  }catch(error){
   return res.status(502).json({error:"Genre lookup is temporarily unavailable. Please retry later.",tags:[],source:"MusicBrainz/Deezer"});
  }
