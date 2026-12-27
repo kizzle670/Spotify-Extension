@@ -7,14 +7,7 @@ let musicBrainzNextRequestAt=0;
 
 function getJson(url,headers={}){
  return new Promise((resolve,reject)=>{
-  const req=https.get(url,{
-   headers:{
-    "User-Agent":USER_AGENT,
-    "Accept":"application/json",
-    ...headers
-   },
-   timeout:12000
-  },res=>{
+  const req=https.get(url,{headers:{"User-Agent":USER_AGENT,"Accept":"application/json",...headers},timeout:12000},res=>{
    let body="";
    res.setEncoding("utf8");
    res.on("data",chunk=>body+=chunk);
@@ -37,9 +30,8 @@ function musicBrainzJson(url){
  const task=musicBrainzQueue.then(async()=>{
   const wait=Math.max(0,musicBrainzNextRequestAt-Date.now());
   if(wait)await sleep(wait);
-  try{
-   return await getJson(url);
-  }finally{
+  try{return await getJson(url)}
+  finally{
    // MusicBrainz asks clients to average no more than one request per second per IP.
    musicBrainzNextRequestAt=Date.now()+1200;
   }
@@ -50,13 +42,12 @@ function musicBrainzJson(url){
 
 function normal(value){
  return (value||"").toLowerCase().normalize("NFD")
-  .replace(/[\\u0300-\\u036f]/g,"")
+  .replace(/[\u0300-\u036f]/g,"")
   .replace(/[^a-z0-9]+/g," ").trim();
 }
 
 async function getMusicBrainzTags(name){
- const luceneName=name.replace(/[+\\-&|!(){}\\[\\]^"~*?:\\\\/]/g,"\\\\$&");
- const query=encodeURIComponent("artist:"+luceneName);
+ const query=encodeURIComponent("artist:"+name);
  const searchUrl="https://musicbrainz.org/ws/2/artist/?query="+query+"&fmt=json&limit=10";
  const search=await musicBrainzJson(searchUrl);
  const artists=Array.isArray(search.artists)?search.artists:[];
@@ -76,23 +67,21 @@ async function getMusicBrainzTags(name){
 }
 
 async function getDeezerTags(name){
- const search=await getJson("https://api.deezer.com/search/artist?q="+encodeURIComponent(name)+"&limit=10",{
-  "User-Agent":USER_AGENT
- });
+ const search=await getJson("https://api.deezer.com/search/artist?q="+encodeURIComponent(name)+"&limit=10");
  const artists=search.data||[];
  const artist=artists.find(item=>normal(item.name)===normal(name))||artists[0];
  if(!artist)return {tags:[],artist:name,source:"Deezer"};
- const top=await getJson("https://api.deezer.com/artist/"+artist.id+"/top?limit=10",{"User-Agent":USER_AGENT});
+ const top=await getJson("https://api.deezer.com/artist/"+artist.id+"/top?limit=10");
  const albumIds=[...new Set((top.data||[]).map(track=>track.album?.id).filter(Boolean))].slice(0,6);
  const counts=new Map();
  for(const id of albumIds){
   try{
-   const album=await getJson("https://api.deezer.com/album/"+id,{"User-Agent":USER_AGENT});
+   const album=await getJson("https://api.deezer.com/album/"+id);
    for(const genre of album.genres?.data||[]){
     if(genre.name)counts.set(genre.name,(counts.get(genre.name)||0)+1);
    }
   }catch(error){
-   // One inaccessible album should not discard genres collected from the others.
+   // One unavailable album should not discard genres collected from the others.
   }
  }
  const tags=[...counts.entries()].sort((a,b)=>b[1]-a[1]).map(([tag])=>tag);
@@ -109,7 +98,7 @@ module.exports=async(req,res)=>{
    const result=await getMusicBrainzTags(name);
    if(result.tags.length)return res.status(200).json(result);
   }catch(error){
-   // MusicBrainz may be unavailable or rate-limited; use the existing Deezer source as fallback.
+   // If MusicBrainz is unavailable or rate-limited, fall back to the existing Deezer lookup.
   }
   const fallback=await getDeezerTags(name);
   return res.status(200).json(fallback);
