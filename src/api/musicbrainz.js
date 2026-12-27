@@ -5,9 +5,9 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 let musicBrainzQueue=Promise.resolve();
 let musicBrainzNextRequestAt=0;
 
-function getJson(url,headers={}){
+function getJson(url){
  return new Promise((resolve,reject)=>{
-  const req=https.get(url,{headers:{"User-Agent":USER_AGENT,"Accept":"application/json",...headers},timeout:12000},res=>{
+  const req=https.get(url,{headers:{"User-Agent":USER_AGENT,"Accept":"application/json"},timeout:12000},res=>{
    let body="";
    res.setEncoding("utf8");
    res.on("data",chunk=>body+=chunk);
@@ -94,17 +94,13 @@ module.exports=async(req,res)=>{
  const name=typeof req.query.artist==="string"?req.query.artist.trim():"";
  if(!name||name.length>120)return res.status(400).json({error:"A valid artist name is required.",tags:[]});
  try{
-  let musicBrainzIssue="";
   try{
-   const result=await getMusicBrainzTags(name);
-   if(result.tags.length)return res.status(200).json(result);
-   musicBrainzIssue="MusicBrainz returned no tags.";
-  }catch(error){
-   musicBrainzIssue=error.message||"MusicBrainz request failed.";
+   return res.status(200).json(await getDeezerTags(name));
+  }catch(deezerError){
+   const fallback=await getMusicBrainzTags(name);
+   return res.status(200).json(fallback);
   }
-  const fallback=await getDeezerTags(name);
-  return res.status(200).json({...fallback,diagnostic:musicBrainzIssue});
  }catch(error){
-  return res.status(502).json({error:"Genre lookup is temporarily unavailable. Please retry later.",tags:[],source:"MusicBrainz/Deezer"});
+  return res.status(502).json({error:"Genre metadata is temporarily unavailable from both providers. Please retry later.",tags:[],source:"Deezer/MusicBrainz"});
  }
 };
