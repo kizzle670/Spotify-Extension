@@ -193,7 +193,7 @@ async function scan(){
  const ids=[...$("playlists").querySelectorAll("input:checked")].map(x=>x.value);
  if(!ids.length){say("Select at least one playlist.");return}
  scanning=true;$("scan").disabled=true;$("loadPlaylists").disabled=true;$("queue").disabled=true;$("cancelMatches").disabled=true;$("refreshDevices").disabled=true;
- matches=[];const seen=new Set(),seenMatches=new Set();let count=0;
+ const seen=new Set(),seenMatches=new Set(matches.map(t=>t.id));let count=0;
  try{
   say(mode==="artist"?"Scanning playlists for "+selectedArtist.name+"…":"Loading playlists for "+genres.join(", ")+"…");
   const artistTracks=new Map();
@@ -205,7 +205,7 @@ async function scan(){
     if(!t||t.type!=="track"||t.is_local||!t.uri||seen.has(t.id))continue;
     seen.add(t.id);count++;
     if(mode==="artist"){
-     if((t.artists||[]).some(a=>a.id===selectedArtist.id))matches.push(t);
+     if((t.artists||[]).some(a=>a.id===selectedArtist.id)&&!seenMatches.has(t.id)){seenMatches.add(t.id);matches.push(t)}
     }else{
      for(const a of(t.artists||[])){
       if(!a.name)continue;
