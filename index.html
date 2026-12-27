@@ -215,7 +215,19 @@ function renderHeld(){const panel=$("holdingPanel");if(!panel)return;panel.style
 function holdTracks(tracks){const known=new Set(heldQueue.map(t=>t.uri));for(const t of tracks){if(t?.uri&&!known.has(t.uri)){heldQueue.push({uri:t.uri,name:t.name||"Unknown track",artists:(t.artists||[]).map(a=>({name:a.name})),album:t.album||null,external_urls:t.external_urls||{}});known.add(t.uri)}}persistHeld()}async function syncHeldCore(device){
  if(!heldQueue.length){say("There are no saved songs to sync.");return}
  if(!device||device.is_restricted){say("Choose an available Spotify device. Queueify will not start playback.");return}
- const target=device;let sent=0;
+ const target=device;
+ let spotifyQueue;
+ try{spotifyQueue=await api("https://api.spotify.com/v1/me/player/queue")}
+ catch(e){say("Queue safety check failed, so nothing was sent to Spotify. Your songs remain saved in Queueify. "+e.message);return}
+ if(!spotifyQueue||!Array.isArray(spotifyQueue.queue)){say("Spotify did not return its current queue, so nothing was sent. Your songs remain saved in Queueify.");return}
+ const alreadyQueued=new Set([spotifyQueue.currently_playing,...spotifyQueue.queue].filter(Boolean).map(t=>t.uri).filter(Boolean));
+ const unique=[],seen=new Set();let duplicates=0;
+ for(const t of heldQueue){if(!t?.uri||seen.has(t.uri)){duplicates++;continue}seen.add(t.uri);if(alreadyQueued.has(t.uri)){duplicates++;continue}unique.push(t)}
+ if(duplicates){heldQueue=unique;persistHeld()}
+ if(!unique.length){say(duplicates?"Nothing added: all saved tracks were already in Spotify's queue or were duplicates.":"There are no valid saved songs to sync.");return}
+ const prompt="Queueify is ready to add "+unique.length+" song"+(unique.length===1?"":"s")+" to Spotify on "+target.name+".\nAlready in Spotify's queue or duplicate in Queueify: "+duplicates+".\n\nNothing has been sent yet. Continue?";
+ if(!window.confirm(prompt)){say("Cancelled. No songs were sent to Spotify; "+heldQueue.length+" remain saved in Queueify.");return}
+ let sent=0;
  while(heldQueue.length){
   const t=heldQueue[0];
   try{
