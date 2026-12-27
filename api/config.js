@@ -1,0 +1,1 @@
+module.exports=(req,res)=>{res.setHeader("Cache-Control","no-store");res.setHeader("Content-Type","application/json");const clientId=process.env.SPOTIFY_CLIENT_ID;if(!clientId)return res.status(503).json({error:"Spotify login is not configured."});return res.status(200).json({clientId});};
