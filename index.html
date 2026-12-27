@@ -172,13 +172,17 @@ async function api(url,opts={}){const {responseType,...fetchOpts}=opts;if(Date.n
 async function exchange(code){const verifier=sessionStorage.getItem("gq_verifier");if(!verifier)throw Error("Login verifier missing. Start the connection again in the same browser.");const body=new URLSearchParams({client_id:clientId,grant_type:"authorization_code",code,redirect_uri:REDIRECT,code_verifier:verifier});const r=await fetch("https://accounts.spotify.com/api/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body});if(!r.ok)throw Error("Spotify token exchange rejected ("+r.status+"): "+await r.text());const d=await r.json();token=d.access_token;refreshToken=d.refresh_token;expiresAt=Date.now()+d.expires_in*1000;save();setConnected(true)}
 async function allPages(url,key){const cacheKey="queueify_pagecache_"+url;try{const cached=JSON.parse(sessionStorage.getItem(cacheKey)||"null");if(cached&&cached.at>Date.now()-300000&&Array.isArray(cached.items))return cached.items}catch(e){}let out=[];while(url){const d=await api(url);out.push(...(d[key]||[]));url=d.next}try{sessionStorage.setItem(cacheKey,JSON.stringify({at:Date.now(),items:out}))}catch(e){}return out}
 async function loadPlaylists(){if(scanning){say("Please wait for the current scan to finish.");return}try{say("Loading playlists…");playlists=await allPages("https://api.spotify.com/v1/me/playlists?limit=50","items");$("playlists").innerHTML="";playlists.forEach(p=>{const row=document.createElement("label");row.className="playlist";const cb=document.createElement("input");cb.type="checkbox";cb.value=p.id;cb.checked=true;const name=document.createElement("span");name.textContent=p.name;const n=document.createElement("small");n.className="muted";n.textContent=p.tracks?.total??"";row.append(cb,name,n);$("playlists").append(row)});say("Loaded "+playlists.length+" playlists. Select which to scan.")}catch(e){say(e.message)}}function norm(s){return(s||"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim()}
-const sleep=ms=>new Promise(r=>setTimeout(r,ms));let lastMB=0;
+const artistTagRequests=new Map();
 async function artistTags(name){
- const ck="queueify_genres_"+norm(name),cached=localStorage.getItem(ck);
+ const key=norm(name),ck="queueify_genres_"+key,cached=localStorage.getItem(ck);
  if(cached){try{const parsed=JSON.parse(cached);if(Array.isArray(parsed)){localStorage.setItem(ck,JSON.stringify({at:Date.now(),tags:parsed}));return parsed}if(parsed&&Array.isArray(parsed.tags)&&Date.now()-parsed.at<2592000000)return parsed.tags;localStorage.removeItem(ck)}catch(e){localStorage.removeItem(ck)}}
- const wait=Math.max(0,1150-(Date.now()-lastMB));if(wait)await sleep(wait);lastMB=Date.now();
- const r=await fetch("/api/musicbrainz?artist="+encodeURIComponent(name));if(!r.ok)throw Error("Genre lookup failed for "+name+" (HTTP "+r.status+").");
- const d=await r.json();const tags=(d.tags||[]).map(norm);localStorage.setItem(ck,JSON.stringify({at:Date.now(),tags}));return tags
+ if(artistTagRequests.has(key))return artistTagRequests.get(key);
+ const request=(async()=>{
+  const r=await fetch("/api/musicbrainz?artist="+encodeURIComponent(name));if(!r.ok)throw Error("Genre lookup failed for "+name+" (HTTP "+r.status+").");
+  const d=await r.json();const tags=(d.tags||[]).map(norm);localStorage.setItem(ck,JSON.stringify({at:Date.now(),tags}));return tags
+ })();
+ artistTagRequests.set(key,request);
+ try{return await request}finally{artistTagRequests.delete(key)}
 }
 async function scan(){
  if(scanning)return;
@@ -189,22 +193,47 @@ async function scan(){
  const ids=[...$("playlists").querySelectorAll("input:checked")].map(x=>x.value);
  if(!ids.length){say("Select at least one playlist.");return}
  scanning=true;$("scan").disabled=true;$("loadPlaylists").disabled=true;$("queue").disabled=true;$("refreshDevices").disabled=true;
- matches=[];const seen=new Set();let count=0;
+ matches=[];const seen=new Set(),seenMatches=new Set();let count=0;
  try{
-  say(mode==="artist"?"Scanning playlists for "+selectedArtist.name+"…":"Scanning playlists and checking genre information…");
+  say(mode==="artist"?"Scanning playlists for "+selectedArtist.name+"…":"Loading playlist tracks…");
+  const artistTracks=new Map();
   for(const id of ids){
    if(Date.now()<spotifyCooldownUntil)throw Error("Spotify quota cooldown started. Scan stopped; no further Spotify requests will be sent.");
    const items=await allPages("https://api.spotify.com/v1/playlists/"+id+"/items?limit=50","items");
    for(const entry of items){
-    if(Date.now()<spotifyCooldownUntil)throw Error("Spotify quota cooldown started. Scan stopped; no further Spotify requests will be sent.");
     const t=entry.item||entry.track;
     if(!t||t.type!=="track"||t.is_local||!t.uri||seen.has(t.id))continue;
-    seen.add(t.id);count++;let found=false;
-    if(mode==="artist")found=(t.artists||[]).some(a=>a.id===selectedArtist.id);
-    else for(const a of(t.artists||[])){const tags=await artistTags(a.name);if(tags.some(tag=>tag===genre||tag.includes(genre)||genre.includes(tag))){found=true;break}}
-    if(found)matches.push(t);
-    if(count%10===0)say("Checked "+count+" tracks · "+matches.length+" matches…");
+    seen.add(t.id);count++;
+    if(mode==="artist"){
+     if((t.artists||[]).some(a=>a.id===selectedArtist.id))matches.push(t);
+    }else{
+     for(const a of(t.artists||[])){
+      if(!a.name)continue;
+      const key=norm(a.name);if(!artistTracks.has(key))artistTracks.set(key,{name:a.name,tracks:[]});
+      artistTracks.get(key).tracks.push(t);
+     }
+    }
    }
+   if(mode==="artist"){render();say("Loaded "+count+" unique tracks · "+matches.length+" matches…")}
+   else say("Loaded "+count+" unique tracks · "+artistTracks.size+" unique artists to check…");
+  }
+  if(mode==="genre"){
+   const artists=[...artistTracks.entries()];let next=0,completed=0,lookupError=null;
+   const worker=async()=>{
+    while(next<artists.length&&!lookupError){
+     const [key,artist]=artists[next++];
+     try{
+      const tags=await artistTags(artist.name);
+      if(tags.some(tag=>tag===genre||tag.includes(genre)||genre.includes(tag))){
+       for(const track of artist.tracks)if(!seenMatches.has(track.id)){seenMatches.add(track.id);matches.push(track)}
+       render();
+      }
+      completed++;say("Checking artists "+completed+"/"+artists.length+" · "+matches.length+" matches…");
+     }catch(e){lookupError=e}
+    }
+   };
+   await Promise.all(Array.from({length:Math.min(3,artists.length)},()=>worker()));
+   if(lookupError)throw lookupError;
   }
   render();say("Scan complete. Found "+matches.length+" "+(mode==="artist"?"tracks by "+selectedArtist.name:"matches")+" from "+count+" unique tracks.");
  }catch(e){render();say(e.message+" "+(matches.length?"Found "+matches.length+" matches before stopping.":""))}
